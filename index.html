@@ -121,7 +121,7 @@
   <p>
     Click on a cell below to toggle bit values, or edit the hex or decimal values directly.
     Use this to build intuition for the IEEE floating-point format.
-    See Wikipedia for details on the <a href="https://en.wikipedia.org/wiki/Half-precision_floating-point_format">half-precision</a>, <a href="https://en.wikipedia.org/wiki/Single-precision_floating-point_format">single-precision</a> and <a href="https://en.wikipedia.org/wiki/Double-precision_floating-point_format">double-precision</a> floating-point formats.
+    See Wikipedia for details on the <a href="https://en.wikipedia.org/wiki/Half-precision_floating-point_format">half-precision</a>, <a href="https://en.wikipedia.org/wiki/Bfloat16_floating-point_format">bfloat16</a>, <a href="https://en.wikipedia.org/wiki/Single-precision_floating-point_format">single-precision</a> and <a href="https://en.wikipedia.org/wiki/Double-precision_floating-point_format">double-precision</a> floating-point formats.
   </p>
 
   <h2>16-bit (half)</h2>
@@ -140,6 +140,22 @@
     </tr>
   </table>
 
+  <h2>16-bit (bfloat16)</h2>
+  <table>
+    <tr>
+      <td><span id="inputbf16" class="input"></span></td>
+      <td class="zerox-col"><span class="zerox">&nbsp;&nbsp;=&nbsp;&nbsp;0x</span></td>
+      <td class="output-col"><input id="hexbf16" class="output"></td>
+    </tr>
+  </table>
+  <table>
+    <tr>
+      <td><span id="helpbf16" class="help"></span></td>
+      <td>&nbsp;&nbsp;=&nbsp;&nbsp;</td>
+      <td class="hex-col"><input id="outputbf16" class="output"></td>
+    </tr>
+  </table>
+
   <h2>32-bit (float)</h2>
   <table>
     <tr>
@@ -153,6 +169,38 @@
       <td><span id="help32" class="help"></span></td>
       <td>&nbsp;&nbsp;=&nbsp;&nbsp;</td>
       <td class="hex-col"><input id="output32" class="output"></td>
+    </tr>
+  </table>
+
+  <h2>32-bit (bfloat32)</h2>
+  <table>
+    <tr>
+      <td><span id="inputbf32" class="input"></span></td>
+      <td class="zerox-col"><span class="zerox">&nbsp;&nbsp;=&nbsp;&nbsp;0x</span></td>
+      <td class="output-col"><input id="hexbf32" class="output"></td>
+    </tr>
+  </table>
+  <table>
+    <tr>
+      <td><span id="helpbf32" class="help"></span></td>
+      <td>&nbsp;&nbsp;=&nbsp;&nbsp;</td>
+      <td class="hex-col"><input id="outputbf32" class="output"></td>
+    </tr>
+  </table>
+
+  <h2>32-bit (sfp: 1s + 6e + 25m)</h2>
+  <table>
+    <tr>
+      <td><span id="inputsfp" class="input"></span></td>
+      <td class="zerox-col"><span class="zerox">&nbsp;&nbsp;=&nbsp;&nbsp;0x</span></td>
+      <td class="output-col"><input id="hexsfp" class="output"></td>
+    </tr>
+  </table>
+  <table>
+    <tr>
+      <td><span id="helpsfp" class="help"></span></td>
+      <td>&nbsp;&nbsp;=&nbsp;&nbsp;</td>
+      <td class="hex-col"><input id="outputsfp" class="output"></td>
     </tr>
   </table>
 
@@ -178,12 +226,233 @@ const {Float16Array} = float16;
 
 (function () {
 
-  function load(array, exponentBits, input, output, help, hex) {
+  // BF16 (bfloat16): 1 sign + 8 exponent + 7 mantissa = 16 bits
+  // BF16 is the top 16 bits of a float32.
+
+  function bf16ToFloat(bits) {
+    var buf = new ArrayBuffer(4);
+    var u16 = new Uint16Array(buf);
+    var f32 = new Float32Array(buf);
+    u16[1] = bits;
+    u16[0] = 0;
+    return f32[0];
+  }
+
+  function floatToBf16(value) {
+    var buf = new ArrayBuffer(4);
+    var f32 = new Float32Array(buf);
+    var u32 = new Uint32Array(buf);
+    f32[0] = value;
+    var bits = u32[0];
+    if (isNaN(value)) {
+      return ((bits >>> 16) | 0x0040) & 0xffff;
+    }
+    var lsb = (bits >>> 16) & 1;
+    bits = (bits + 0x7fff + lsb) >>> 0;
+    return (bits >>> 16) & 0xffff;
+  }
+
+  // BF32 (bfloat32): 1 sign + 11 exponent + 20 mantissa = 32 bits
+  // BF32 is the top 32 bits of a float64.
+
+  function bf32ToFloat(bits) {
+    var buf = new ArrayBuffer(8);
+    var u32 = new Uint32Array(buf);
+    var f64 = new Float64Array(buf);
+    u32[1] = bits >>> 0;
+    u32[0] = 0;
+    return f64[0];
+  }
+
+  function floatToBf32(value) {
+    var buf = new ArrayBuffer(8);
+    var f64 = new Float64Array(buf);
+    var u32 = new Uint32Array(buf);
+    f64[0] = value;
+    var high = u32[1];
+    var low  = u32[0];
+    if (isNaN(value)) {
+      return (high | 0x00080000) >>> 0;
+    }
+    var lsb = high & 1;
+    var roundUp = ((low >>> 0) > 0x80000000) ||
+                  ((low >>> 0) === 0x80000000 && lsb === 1);
+    if (roundUp) {
+      high = (high + 1) >>> 0;
+    }
+    return high >>> 0;
+  }
+
+  // SFP: 1 sign + 6 exponent + 25 mantissa = 32 bits, exponent bias = 31
+  // Normal range: unbiased exponent -30..31 (biased 1..62); biased 63 = inf/NaN
+
+  function sfpToFloat(bits) {
+    bits = bits >>> 0;
+    var sign      = (bits >>> 31) & 1;
+    var biasedExp = (bits >>> 25) & 0x3f;  // 6 bits
+    var mant      =  bits & 0x1ffffff;      // 25 bits
+
+    if (biasedExp === 63) {
+      if (mant === 0) return sign ? -Infinity : Infinity;
+      return NaN;
+    }
+
+    var value;
+    if (biasedExp === 0) {
+      // Denormal: (-1)^sign * 2^(-30) * (mant / 2^25)
+      value = mant * Math.pow(2, -55);
+    } else {
+      // Normal: (-1)^sign * 2^(biasedExp-31) * (1 + mant / 2^25)
+      value = (1 + mant * Math.pow(2, -25)) * Math.pow(2, biasedExp - 31);
+    }
+    return sign ? -value : value;
+  }
+
+  function floatToSfp(value) {
+    if (isNaN(value)) return 0x7F000000; // NaN: exp=63, mant=0x1000000
+
+    var sign = (value < 0 || (value === 0 && 1 / value === -Infinity)) ? 1 : 0;
+    var absValue = Math.abs(value);
+
+    if (!isFinite(value)) {
+      return ((sign << 31) | (0x3f << 25)) >>> 0; // ±Infinity
+    }
+    if (absValue === 0) {
+      return (sign << 31) >>> 0; // ±0
+    }
+
+    // Extract float64 bit fields
+    var buf = new ArrayBuffer(8);
+    var f64 = new Float64Array(buf);
+    var u32 = new Uint32Array(buf);
+    f64[0] = absValue;
+    var high = u32[1]; // sign(1) + exp(11) + mant_high(20)
+    var low  = u32[0]; // mant_low(32)
+
+    var f64BiasedExp = (high >>> 20) & 0x7ff;
+    if (f64BiasedExp === 0) {
+      // Denormal float64 — far too small for SFP; return SFP zero
+      return (sign << 31) >>> 0;
+    }
+
+    var f64Exp   = f64BiasedExp - 1023;
+    var mantHigh = high & 0xfffff; // top 20 bits of f64 mantissa
+    var mantLow  = low >>> 0;      // bottom 32 bits of f64 mantissa
+
+    if (f64Exp > 31) {
+      return ((sign << 31) | (0x3f << 25)) >>> 0; // Overflow → Infinity
+    }
+
+    if (f64Exp < -30) {
+      // SFP denormal: mant = absValue * 2^55
+      var sfpMant = Math.min(Math.round(absValue * Math.pow(2, 55)), 0x1ffffff);
+      return ((sign << 31) | sfpMant) >>> 0;
+    }
+
+    // Normal SFP: top 25 bits of f64 mantissa
+    // f64 mant = [mantHigh(20 bits)][mantLow(32 bits)]
+    // top 25 bits = mantHigh(20) + top 5 bits of mantLow
+    var sfpMant = ((mantHigh << 5) | (mantLow >>> 27)) >>> 0;
+
+    // Round to nearest even
+    var roundBit = (mantLow >>> 26) & 1;
+    var sticky   =  mantLow & 0x3ffffff; // bits 25-0
+    var lsb      =  sfpMant & 1;
+
+    if (roundBit && (sticky || lsb)) {
+      sfpMant = (sfpMant + 1) >>> 0;
+      if (sfpMant >= 0x2000000) { // overflow mantissa (>= 2^25)
+        sfpMant = 0;
+        f64Exp++;
+        if (f64Exp > 31) {
+          return ((sign << 31) | (0x3f << 25)) >>> 0;
+        }
+      }
+    }
+
+    var biasedExp = f64Exp + 31;
+    return ((sign << 31) | (biasedExp << 25) | sfpMant) >>> 0;
+  }
+
+  function load(array, exponentBits, input, output, help, hex, floatType) {
     var bytes = new Uint8Array(array.buffer);
     var hexLength = bytes.length;
 
+    // Determine floatType from byte length if not provided
+    if (!floatType) {
+      floatType = bytes.length === 2 ? 'float16' : bytes.length === 4 ? 'float32' : 'float64';
+    }
+
+    // Read the current float value from the bytes buffer
+    function readCurrentValue() {
+      if (floatType === 'bfloat16') return bf16ToFloat(new Uint16Array(bytes.buffer)[0]);
+      if (floatType === 'bfloat32') return bf32ToFloat(new Uint32Array(bytes.buffer)[0]);
+      if (floatType === 'sfp')      return sfpToFloat(new Uint32Array(bytes.buffer)[0]);
+      return array[0];
+    }
+
+    // Write a float value into the bytes buffer
+    function writeCurrentValue(v) {
+      if (floatType === 'bfloat16') {
+        new Uint16Array(bytes.buffer)[0] = floatToBf16(v);
+      } else if (floatType === 'bfloat32') {
+        new Uint32Array(bytes.buffer)[0] = floatToBf32(v);
+      } else if (floatType === 'sfp') {
+        new Uint32Array(bytes.buffer)[0] = floatToSfp(v);
+      } else {
+        array[0] = v;
+      }
+    }
+
+    // Create a 1-element array-like that round-trips through the format
+    function makeCopyArray() {
+      if (floatType === 'bfloat16') {
+        var _u16 = new Uint16Array(1);
+        return {
+          get 0() { return bf16ToFloat(_u16[0]); },
+          set 0(v) { _u16[0] = floatToBf16(v); }
+        };
+      }
+      if (floatType === 'bfloat32') {
+        var _u32 = new Uint32Array(1);
+        return {
+          get 0() { return bf32ToFloat(_u32[0]); },
+          set 0(v) { _u32[0] = floatToBf32(v); }
+        };
+      }
+      if (floatType === 'sfp') {
+        var _u32sfp = new Uint32Array(1);
+        return {
+          get 0() { return sfpToFloat(_u32sfp[0]); },
+          set 0(v) { _u32sfp[0] = floatToSfp(v); }
+        };
+      }
+      if (floatType === 'float16') return new Float16Array(1);
+      if (floatType === 'float32') return new Float32Array(1);
+      return new Float64Array(1);
+    }
+
+    // Create an array-like that reads from an existing buffer
+    function readFromBuffer(buf) {
+      if (floatType === 'bfloat16') {
+        var _u16 = new Uint16Array(buf);
+        return { get 0() { return bf16ToFloat(_u16[0]); } };
+      }
+      if (floatType === 'bfloat32') {
+        var _u32 = new Uint32Array(buf);
+        return { get 0() { return bf32ToFloat(_u32[0]); } };
+      }
+      if (floatType === 'sfp') {
+        var _u32sfp = new Uint32Array(buf);
+        return { get 0() { return sfpToFloat(_u32sfp[0]); } };
+      }
+      if (floatType === 'float16') return new Float16Array(buf);
+      if (floatType === 'float32') return new Float32Array(buf);
+      return new Float64Array(buf);
+    }
+
     function reduceNumber(x) {
-      var copy = bytes.length === 2 ? new Float16Array(1) : bytes.length === 4 ? new Float32Array(1) : new Float64Array(1);
+      var copy = makeCopyArray();
       copy[0] = +x;
       var value = copy[0];
       x = value === 0 && 1 / value === -Infinity ? '-0' : value + '';
@@ -305,7 +574,7 @@ const {Float16Array} = float16;
       output.select();
     };
     output.oninput = function () {
-      array[0] = extractNumber();
+      writeCurrentValue(extractNumber());
       render();
     };
     output.onblur = function () {
@@ -384,7 +653,7 @@ const {Float16Array} = float16;
 
       // Figure out fraction
       var copyBytes = new Uint8Array(bytes);
-      var copy = bytes.length === 2 ? new Float16Array(copyBytes.buffer) : bytes.length === 4 ? new Float32Array(copyBytes.buffer) : new Float64Array(copyBytes.buffer);
+      var copy = readFromBuffer(copyBytes.buffer);
       for (var i = 0; i < exponentBits; i++) {
         var index = 1 + i;
         var byteIndex = bytes.length - (index >> 3) - 1;
@@ -405,13 +674,13 @@ const {Float16Array} = float16;
 
       // Update views according to which input was edited
       if (document.activeElement === hex) {
-        var value = array[0];
+        var value = readCurrentValue();
         output.value = reduceNumber(value === 0 && 1 / value === -Infinity ? '-0' : value);
       } else if (document.activeElement === output) {
         var tmpBytes = bytes.slice().reverse();
         hex.value = toHexString(tmpBytes);
       } else { // This branch is for when the individual bits get toggled
-        var value = array[0];
+        var value = readCurrentValue();
         output.value = reduceNumber(value === 0 && 1 / value === -Infinity ? '-0' : value);
         var tmpBytes = bytes.slice().reverse();
         hex.value = toHexString(tmpBytes);
@@ -445,9 +714,25 @@ const {Float16Array} = float16;
     render();
   }
 
-  load(new Float16Array([Math.PI]), 5, document.getElementById('input16'), document.getElementById('output16'), document.getElementById('help16'), document.getElementById('hex16'));
-  load(new Float32Array([Math.PI]), 8, document.getElementById('input32'), document.getElementById('output32'), document.getElementById('help32'), document.getElementById('hex32'));
-  load(new Float64Array([Math.PI]), 11, document.getElementById('input64'), document.getElementById('output64'), document.getElementById('help64'), document.getElementById('hex64'));
+  // Standard formats
+  load(new Float16Array([Math.PI]), 5,  document.getElementById('input16'),    document.getElementById('output16'),    document.getElementById('help16'),    document.getElementById('hex16'));
+  load(new Float32Array([Math.PI]), 8,  document.getElementById('input32'),    document.getElementById('output32'),    document.getElementById('help32'),    document.getElementById('hex32'));
+  load(new Float64Array([Math.PI]), 11, document.getElementById('input64'),    document.getElementById('output64'),    document.getElementById('help64'),    document.getElementById('hex64'));
+
+  // BF16: 1 sign + 8 exponent + 7 mantissa (same exponent range as float32)
+  var bf16InitBuf = new Uint16Array(1);
+  bf16InitBuf[0] = floatToBf16(Math.PI);
+  load(bf16InitBuf, 8, document.getElementById('inputbf16'), document.getElementById('outputbf16'), document.getElementById('helpbf16'), document.getElementById('hexbf16'), 'bfloat16');
+
+  // BF32: 1 sign + 11 exponent + 20 mantissa (same exponent range as float64, top 32 bits of float64)
+  var bf32InitBuf = new Uint32Array(1);
+  bf32InitBuf[0] = floatToBf32(Math.PI);
+  load(bf32InitBuf, 11, document.getElementById('inputbf32'), document.getElementById('outputbf32'), document.getElementById('helpbf32'), document.getElementById('hexbf32'), 'bfloat32');
+
+  // SFP: 1 sign + 6 exponent + 25 mantissa, bias = 31
+  var sfpInitBuf = new Uint32Array(1);
+  sfpInitBuf[0] = floatToSfp(Math.PI);
+  load(sfpInitBuf, 6, document.getElementById('inputsfp'), document.getElementById('outputsfp'), document.getElementById('helpsfp'), document.getElementById('hexsfp'), 'sfp');
 
 })();
 
